@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Endless Runner - Smiley Player</title>
+<style>
+body { margin:0; display:flex; flex-direction:column; align-items:center; background:#87ceeb; font-family:Arial,sans-serif; }
+#game-container { text-align:center; }
+canvas { background:#fff; border:3px solid #000; display:block; margin:0 auto; }
+#thought { font-size:5vw; font-weight:bold; margin:10px; color:#333; text-align:center; width:90%; }
+#score,#coins { font-size:4vw; font-weight:bold; margin:5px; }
+#coins { color: gold; }
+#leaderboard { width:90%; text-align:left; margin-top:10px; font-size:3vw; max-height:25vh; overflow-y:auto; background:#f0f0f0; border:1px solid #000; padding:5px; display:none; }
+#leaderboard h3 { margin:5px 0; text-align:center; font-size:4vw; }
+</style>
+</head>
+<body>
+<div id="game-container">
+  <div id="thought"></div>
+  <div id="score">Score: 0</div>
+  <div id="coins">Coins: 0</div>
+  <canvas id="gameCanvas"></canvas>
+  <div id="leaderboard"><h3>Top 100 Scores</h3><ol id="scoresList"></ol></div>
+</div>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<!-- Sounds -->
+<audio id="bgMusic" src="https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3" loop></audio>
+<audio id="jumpSound" src="https://freesound.org/data/previews/331/331912_3248244-lq.mp3"></audio>
+<audio id="coinSound" src="https://freesound.org/data/previews/331/331912_3248244-lq.mp3"></audio>
+
+<script>
+// ---------- Firebase ----------
+const firebaseConfig = {
+  apiKey: "AIzaSyAiDwiJQfKT6Q1FWbQZMnszgY52mE-RuVs",
+  authDomain: "endless-runner-leaderboard.firebaseapp.com",
+  databaseURL: "https://endless-runner-leaderboard-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "endless-runner-leaderboard",
+  storageBucket: "endless-runner-leaderboard.firebasestorage.app",
+  messagingSenderId: "968159011851",
+  appId: "1:968159011851:web:f22eaed9825d86e780530e",
+  measurementId: "G-33MQ8R02PF"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+// ---------- Canvas & Music ----------
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+const bgMusic = document.getElementById("bgMusic");
+const jumpSound = document.getElementById("jumpSound");
+const coinSound = document.getElementById("coinSound");
+let musicStarted = false;
+function startMusic(){ 
+  if(!musicStarted){ bgMusic.play().catch(()=>{}); musicStarted=true; } 
+}
+document.addEventListener("touchstart", startMusic, {once:true});
+document.addEventListener("mousedown", startMusic, {once:true});
+
+// ---------- Responsive Canvas ----------
+let scale, groundY, player, gravity, jumpForce, obstacleSpeed;
+function resizeCanvas(){
+  canvas.width = window.innerWidth*0.95;
+  canvas.height = canvas.width*0.5;
+  scale = canvas.width/1000;
+  groundY = canvas.height - 80*scale;
+  player = { x:100*scale, y:groundY, radius:30*scale, dy:0 };
+  gravity = 0.8*scale;
+  jumpForce = -18*scale;
+  obstacleSpeed = 4*scale;
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+// ---------- Game Variables ----------
+let maxJumps=2, jumpCount=0;
+let obstacles=[], coins=[], powerUps=[];
+let frame=0, score=0, coinCount=0, gameOver=false;
+let countdown=3, countdownActive=true, startTime=Date.now(), difficultyInterval=20000;
+
+// ---------- Parallax ----------
+let bgLayers=[
+  {x:0,speed:1*scale,color:"#b0e0e6"},
+  {x:0,speed:2*scale,color:"#87ceeb"},
+  {x:0,speed:3*scale,color:"#228B22"}
+];
+
+// ---------- Thoughts ----------
+const thoughts=["Believe in yourself!","Every day is a second chance","Small steps lead to big results","Be kind, always","Your mind is powerful, use it wisely","Focus on progress, not perfection","Happiness is homemade","Turn challenges into opportunities"];
+document.getElementById("thought").innerText=thoughts[Math.floor(Math.random()*thoughts.length)];
+
+// ---------- Input ----------
+function jump(){ 
+  if(countdownActive) return; 
+  if(jumpCount<maxJumps){ 
+    player.dy = jumpForce; 
+    jumpCount++; 
+    jumpSound.play().catch(()=>{});
+  } 
+}
+document.addEventListener("keydown", jump);
+document.addEventListener("touchstart", jump);
+
+// ---------- Object Creation ----------
+function createObstacle(){
+  const shapeType = Math.random() < 0.5 ? 'rect' : 'triangle';
+  const width = 30*scale + Math.random()*50*scale;
+  const height = 30*scale + Math.random()*50*scale;
+  let y = groundY + player.radius*2 - height;
+  if(shapeType==='triangle') y -= 20*scale;
+  obstacles.push({x:canvas.width, y, width, height, shape:shapeType, color:`hsl(${Math.random()*360},70%,50%)`});
+}
+function createCoin(){
+  let minY = 50*scale, maxY = groundY-50*scale;
+  let y = Math.random()*(maxY-minY)+minY;
+  coins.push({x:canvas.width,y,radius:12*scale});
+}
+function createPowerUp(){
+  let minY = 50*scale, maxY = groundY-50*scale;
+  let y = Math.random()*(maxY-minY)+minY;
+  powerUps.push({x:canvas.width,y,radius:15*scale,type:"boost",duration:500});
+}
+
+// ---------- Leaderboard ----------
+function saveScore(name, scoreVal){
+  if(!name||name.trim()==="") return;
+  db.ref("scores").push().set({name,score:scoreVal},()=>{loadLeaderboard();});
+}
+function loadLeaderboard(){
+  db.ref("scores").once("value",snapshot=>{
+    let scores=[];
+    snapshot.forEach(c=>{ let s=c.val(); if(s.name && s.score!==undefined) scores.push(s); });
+    scores.sort((a,b)=>b.score-b.score);
+    const list=document.getElementById("scoresList");
+    list.innerHTML="";
+    if(scores.length>0) document.getElementById("leaderboard").style.display="block";
+    else document.getElementById("leaderboard").style.display="none";
+    scores.forEach(s=>{ list.innerHTML+=`<li>${s.name}: ${s.score}</li>`; });
+  });
+}
+
+// ---------- Countdown ----------
+function drawCountdown(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  bgLayers.forEach(l=>{ ctx.fillStyle=l.color; ctx.fillRect(0,0,canvas.width,canvas.height); });
+  ctx.fillStyle="black"; ctx.font=`${80*scale}px Arial`; ctx.textAlign="center";
+  ctx.fillText(countdown,canvas.width/2,canvas.height/2);
+  if(countdown>0){ setTimeout(()=>{ countdown--; drawCountdown(); },1000); }
+  else { countdownActive=false; update(); }
+}
+
+// ---------- Main Update Loop ----------
+function update(){
+  if(gameOver || countdownActive) return;
+
+  // Difficulty
+  if(Date.now()-startTime>difficultyInterval){ obstacleSpeed+=0.5*scale; startTime=Date.now(); }
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  // Parallax
+  bgLayers.forEach(l=>{ l.x-=l.speed; if(l.x<=-canvas.width) l.x=0; ctx.fillStyle=l.color; ctx.fillRect(l.x,0,canvas.width,canvas.height); ctx.fillRect(l.x+canvas.width,0,canvas.width,canvas.height); });
+
+  // Player physics
+  player.dy += gravity; player.y += player.dy;
+  if(player.y>=groundY){ player.y=groundY; player.dy=0; jumpCount=0; }
+
+  // Draw player with smiley
+  ctx.fillStyle="orange";
+  ctx.beginPath();
+  ctx.arc(player.x+player.radius, player.y+player.radius, player.radius, 0, Math.PI*2);
+  ctx.fill();
+  ctx.strokeStyle="black"; ctx.stroke();
+  // Eyes
+  ctx.fillStyle="black";
+  ctx.beginPath(); ctx.arc(player.x+player.radius-10*scale, player.y+player.radius-10*scale, 3*scale,0,Math.PI*2);
+  ctx.fill();
+  ctx.beginPath(); ctx.arc(player.x+player.radius+10*scale, player.y+player.radius-10*scale, 3*scale,0,Math.PI*2);
+  ctx.fill();
+  // Smile
+  ctx.beginPath();
+  ctx.arc(player.x+player.radius, player.y+player.radius+5*scale, 10*scale,0,Math.PI);
+  ctx.stroke();
+
+  // Obstacles
+  if(Math.random()<0.02) createObstacle();
+  obstacles.forEach((ob,i)=>{
+    ob.x-=obstacleSpeed;
+    ctx.fillStyle=ob.color;
+    if(ob.shape==='rect') ctx.fillRect(ob.x,ob.y,ob.width,ob.height);
+    else { ctx.beginPath(); ctx.moveTo(ob.x, ob.y+ob.height); ctx.lineTo(ob.x+ob.width/2, ob.y); ctx.lineTo(ob.x+ob.width, ob.y+ob.height); ctx.closePath(); ctx.fill(); }
+    if(player.x+player.radius*2>ob.x && player.x<ob.x+ob.width && player.y+player.radius*2>ob.y && player.y<ob.y+ob.height){
+      gameOver=true; bgMusic.pause(); let name=prompt("Game Over! Enter your name:","Player"); saveScore(name,score); location.reload();
+    }
+    if(ob.x+ob.width<0) obstacles.splice(i,1);
+  });
+
+  // Coins
+  if(Math.random()<0.01) createCoin();
+  coins.forEach((c,i)=>{
+    c.x-=obstacleSpeed;
+    ctx.fillStyle="gold"; ctx.beginPath(); ctx.arc(c.x,c.y,c.radius,0,Math.PI*2); ctx.fill();
+    if(player.x+player.radius*2>c.x-c.radius && player.x< c.x+c.radius && player.y+player.radius*2>c.y-c.radius && player.y< c.y+c.radius){
+      coinCount++; coins.splice(i,1); coinSound.play().catch(()=>{});
+    }
+    if(c.x+c.radius<0) coins.splice(i,1);
+  });
+
+  // Power-ups
+  if(Math.random()<0.005) createPowerUp();
+  powerUps.forEach((p,i)=>{
+    p.x-=obstacleSpeed;
+    ctx.fillStyle="cyan"; ctx.beginPath(); ctx.arc(p.x,p.y,p.radius,0,2*Math.PI); ctx.fill();
+    if(player.x+player.radius*2>p.x-p.radius && player.x< p.x+p.radius && player.y+player.radius*2>p.y-p.radius && player.y< p.y+p.radius){
+      obstacleSpeed=Math.max(obstacleSpeed-1*scale,3*scale);
+      setTimeout(()=>{ obstacleSpeed+=1*scale; },p.duration);
+      powerUps.splice(i,1);
+    }
+    if(p.x+p.radius<0) powerUps.splice(i,1);
+  });
+
+  // Update UI
+  score++; document.getElementById("score").innerText="Score: "+score;
+  document.getElementById("coins").innerText="Coins: "+coinCount;
+
+  frame++; requestAnimationFrame(update);
+}
+
+// ---------- Start ----------
+loadLeaderboard();
+drawCountdown();
+</script>
+</body>
+</html>
